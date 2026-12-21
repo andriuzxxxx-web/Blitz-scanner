@@ -1,1 +1,27 @@
-# Blitz-scanner
+# Blitz Scanner
+
+A mobile-first document scanner PWA. Photos are processed and stored locally in the browser; the app does not upload documents to a server.
+
+## Run locally
+
+```sh
+npm install
+npm run dev
+```
+
+Camera access requires HTTPS (or `localhost`) and a browser permission. On Android Chrome, use the rear camera and install the app from the browser menu. Imported images can be used without camera access.
+
+## GitHub Pages
+
+The GitHub Actions workflow builds the app with the `/Blitz-scanner/` base path and deploys it to GitHub Pages when `main` is updated. In the repository settings, set **Pages → Build and deployment → Source** to **GitHub Actions**. The resulting website is public, but documents stay in the user's browser.
+
+## MVP features
+
+- Rear-camera capture and multi-image import.
+- Local document-edge detection, automatic crop and color/document enhancement.
+- Original-image retention, page preview, rotation, reordering, deletion, naming and grouping.
+- IndexedDB project recovery after closing the tab.
+- A4 PDF export in a worker, with quality/file-size presets and optional one-PDF-per-group export.
+- PWA app shell caching for offline access after the first visit.
+
+Image processing and PDF generation run in workers. The automatic crop detects rectangular page edges; perspective correction and manual crop handles are not yet part of this MVP. Browser camera, storage quota and available memory vary by device; camera access and sufficient browser storage are required for the complete workflow.
