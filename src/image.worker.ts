@@ -63,21 +63,17 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
   const edges = new cv.Mat();
   const contours = new cv.MatVector();
   const hierarchy = new cv.Mat();
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(7, 7));
   let best: CropCorners | null = null;
   let bestArea = 0;
-  try {
-    cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
-    cv.Canny(blurred, edges, 12, 42);
-    cv.dilate(edges, edges, kernel);
-    cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+  const inspectContours = (edgeMap: InstanceType<typeof cv.Mat>) => {
+    cv.findContours(edgeMap, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
     for (let index = 0; index < contours.size(); index += 1) {
       const contour = contours.get(index);
       const approx = new cv.Mat();
       try {
         const area = Math.abs(cv.contourArea(contour));
-        if (area < width * height * 0.12 || area <= bestArea) continue;
+        if (area < width * height * 0.12 || area >= width * height * 0.98 || area <= bestArea) continue;
         cv.approxPolyDP(contour, approx, 0.02 * cv.arcLength(contour, true), true);
         if (approx.rows !== 4 || !cv.isContourConvex(approx)) continue;
         const points = Array.from({ length: 4 }, (_, i) => ({
@@ -94,6 +90,29 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
         approx.delete();
       }
     }
+  };
+  const thresholded = new cv.Mat();
+  const closed = new cv.Mat();
+  try {
+    cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
+    for (const [low, high] of [[5, 20], [12, 42], [25, 75], [50, 120]]) {
+      cv.Canny(blurred, edges, low, high);
+      cv.dilate(edges, edges, kernel);
+      inspectContours(edges);
+    }
+
+    cv.threshold(blurred, thresholded, 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU);
+    inspectContours(thresholded);
+    cv.threshold(blurred, thresholded, 0, 255, cv.THRESH_BINARY_INV | cv.THRESH_OTSU);
+    inspectContours(thresholded);
+
+    cv.adaptiveThreshold(blurred, thresholded, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 31, 5);
+    cv.morphologyEx(thresholded, closed, cv.MORPH_CLOSE, kernel);
+    inspectContours(closed);
+    cv.adaptiveThreshold(blurred, thresholded, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, 31, 5);
+    cv.morphologyEx(thresholded, closed, cv.MORPH_CLOSE, kernel);
+    inspectContours(closed);
   } finally {
     source.delete();
     gray.delete();
@@ -102,6 +121,8 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
     contours.delete();
     hierarchy.delete();
     kernel.delete();
+    thresholded.delete();
+    closed.delete();
   }
   return best;
 }

@@ -1,19 +1,32 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-async function uploadDocument(page: Page, blank = false, contrast: "normal" | "low" | "very-low" = "normal") {
+async function uploadDocument(
+  page: Page,
+  blank = false,
+  contrast: "normal" | "low" | "very-low" = "normal",
+  surface: "normal" | "white-on-black" | "black-on-white" = "normal",
+) {
   await page.goto("./");
   await page.locator("input[type=file]").waitFor({ state: "attached" });
-  await page.evaluate(async ({ blankImage, contrast }) => {
+  await page.evaluate(async ({ blankImage, contrast, surface }) => {
     const canvas = document.createElement("canvas");
     canvas.width = 900;
     canvas.height = 1100;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas unavailable");
-    ctx.fillStyle = contrast === "very-low" ? "rgb(220,220,220)" : contrast === "low" ? "rgb(205,205,205)" : "#777";
+    ctx.fillStyle = surface === "white-on-black"
+      ? "#111"
+      : surface === "black-on-white"
+        ? "#fff"
+        : contrast === "very-low" ? "rgb(220,220,220)" : contrast === "low" ? "rgb(205,205,205)" : "#777";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     if (!blankImage) {
-      ctx.fillStyle = contrast === "very-low" ? "rgb(235,235,235)" : contrast === "low" ? "rgb(235,235,235)" : "#d3d3cc";
+      ctx.fillStyle = surface === "white-on-black"
+        ? "#eee"
+        : surface === "black-on-white"
+          ? "#222"
+          : contrast === "very-low" ? "rgb(235,235,235)" : contrast === "low" ? "rgb(235,235,235)" : "#d3d3cc";
       ctx.beginPath();
       ctx.moveTo(160, 105);
       ctx.lineTo(720, 160);
@@ -34,7 +47,7 @@ async function uploadDocument(page: Page, blank = false, contrast: "normal" | "l
     files.items.add(new File([blob], "testas.png", { type: "image/png" }));
     input.files = files.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-  }, { blankImage: blank, contrast });
+  }, { blankImage: blank, contrast, surface });
 }
 
 async function getSavedPage(page: Page) {
@@ -90,6 +103,24 @@ test("detects a light document on a light background", async ({ page }) => {
 
 test("detects a very low-contrast page edge", async ({ page }) => {
   await uploadDocument(page, false, "very-low");
+  await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
+  const saved = await getSavedPage(page);
+  expect(saved.crop).toHaveLength(4);
+  expect(saved.width).toBeLessThan(720);
+  expect(saved.height).toBeLessThan(900);
+});
+
+test("detects a light document on a dark background", async ({ page }) => {
+  await uploadDocument(page, false, "normal", "white-on-black");
+  await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
+  const saved = await getSavedPage(page);
+  expect(saved.crop).toHaveLength(4);
+  expect(saved.width).toBeLessThan(720);
+  expect(saved.height).toBeLessThan(900);
+});
+
+test("detects a dark document on a light background", async ({ page }) => {
+  await uploadDocument(page, false, "normal", "black-on-white");
   await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
   const saved = await getSavedPage(page);
   expect(saved.crop).toHaveLength(4);
