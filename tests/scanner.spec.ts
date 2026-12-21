@@ -1,0 +1,100 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+async function uploadDocument(page: Page, blank = false) {
+  await page.goto("/");
+  await page.locator("input[type=file]").waitFor({ state: "attached" });
+  await page.evaluate(async (blankImage) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 900;
+    canvas.height = 1100;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    ctx.fillStyle = "#777";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (!blankImage) {
+      ctx.fillStyle = "#d3d3cc";
+      ctx.beginPath();
+      ctx.moveTo(160, 105);
+      ctx.lineTo(720, 160);
+      ctx.lineTo(785, 945);
+      ctx.lineTo(110, 900);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#333";
+      ctx.font = "30px sans-serif";
+      ctx.fillText("Testinis dokumentas", 240, 260);
+    }
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Cannot create image")), "image/png");
+    });
+    const input = document.querySelector<HTMLInputElement>("input[type=file]");
+    if (!input) throw new Error("Upload input not found");
+    const files = new DataTransfer();
+    files.items.add(new File([blob], "testas.png", { type: "image/png" }));
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, blank);
+}
+
+async function getSavedPage(page: Page) {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("blitz-scanner");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const project = await new Promise<{ pages: Array<{ crop: Array<{ x: number; y: number }> | null; original: Blob; processed: Blob }> }>((resolve, reject) => {
+      const request = db.transaction("projects").objectStore("projects").get("active");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const saved = project.pages[0];
+    const image = await createImageBitmap(saved.processed);
+    const result = {
+      crop: saved.crop,
+      width: image.width,
+      height: image.height,
+      originalSize: saved.original.size,
+    };
+    image.close();
+    db.close();
+    return result;
+  });
+}
+
+test("automatically crops and straightens a tilted document", async ({ page }) => {
+  await uploadDocument(page);
+  await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Išsaugota", { exact: true })).toBeVisible();
+  const saved = await getSavedPage(page);
+  expect(saved.crop).toHaveLength(4);
+  const expected = [[160, 105], [720, 160], [785, 945], [110, 900]];
+  saved.crop!.forEach((point, index) => {
+    expect(Math.abs(point.x * 900 - expected[index][0])).toBeLessThan(20);
+    expect(Math.abs(point.y * 1100 - expected[index][1])).toBeLessThan(20);
+  });
+  expect(saved.width).toBeLessThan(720);
+  expect(saved.height).toBeLessThan(900);
+  expect(saved.originalSize).toBeGreaterThan(0);
+});
+
+test("allows manual crop when no document edges are found and preserves it on reload", async ({ page }) => {
+  await uploadDocument(page, true);
+  await expect(page.getByText(/ribų aptikti nepavyko/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Apkirpti puslapį" }).click();
+  const topLeft = page.getByRole("button", { name: "Viršutinis kairysis kampas" });
+  await topLeft.focus();
+  for (let i = 0; i < 10; i += 1) await page.keyboard.press("ArrowRight");
+  await page.getByRole("button", { name: "Apkirpti", exact: true }).click();
+  await expect(page.getByText("„testas“ apkirptas.")).toBeVisible();
+  await expect(page.getByText("Išsaugota", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Apdoroti iš naujo" }).click();
+  await expect(page.getByText("„testas“ apdorotas.")).toBeVisible();
+  await expect(page.getByText("Išsaugota", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Apkirpti puslapį" })).toBeVisible();
+  const saved = await getSavedPage(page);
+  expect(saved.crop?.[0].x).toBeCloseTo(0.1, 2);
+  expect(saved.originalSize).toBeGreaterThan(0);
+});

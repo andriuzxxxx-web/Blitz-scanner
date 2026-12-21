@@ -9,6 +9,8 @@ npm install
 npm run dev
 ```
 
+For browser regression tests, run `npx playwright install chromium` once and then `npm test`.
+
 Camera access requires HTTPS (or `localhost`) and a browser permission. On Android Chrome, use the rear camera and install the app from the browser menu. Imported images can be used without camera access.
 
 ## GitHub Pages
@@ -18,10 +20,10 @@ The GitHub Actions workflow builds the app with the `/Blitz-scanner/` base path 
 ## MVP features
 
 - Rear-camera capture and multi-image import.
-- Local document-edge detection, automatic crop and color/document enhancement.
+- Local document-edge detection, automatic perspective correction, manual corner adjustment and color/document enhancement.
 - Original-image retention, page preview, rotation, reordering, deletion, naming and grouping.
 - IndexedDB project recovery after closing the tab.
 - A4 PDF export in a worker, with quality/file-size presets and optional one-PDF-per-group export.
 - PWA app shell caching for offline access after the first visit.
 
-Image processing and PDF generation run in workers. The automatic crop detects rectangular page edges; perspective correction and manual crop handles are not yet part of this MVP. Browser camera, storage quota and available memory vary by device; camera access and sufficient browser storage are required for the complete workflow.
+Image processing and PDF generation run in workers. OpenCV is loaded from the app's own origin on first use and cached for subsequent offline use. Automatic detection can fail on low-contrast or obscured edges; use **Apkirpti** to adjust the four corners without losing the original. Curved book pages are not flattened. Browser camera, storage quota and available memory vary by device; camera access and sufficient browser storage are required for the complete workflow.

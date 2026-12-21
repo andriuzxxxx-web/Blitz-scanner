@@ -1,30 +1,35 @@
-import type { ProcessingMode } from "./types";
+import opencvUrl from "@techstark/opencv-js/dist/opencv.js?url";
+import type { CropCorners, ProcessingMode } from "./types";
 
 interface ProcessJob {
   id: number;
   blob: Blob;
   mode: ProcessingMode;
   rotation: number;
+  crop?: CropCorners | null;
+  opencvUrl: string;
 }
 
 interface ProcessResult {
   id: number;
   processed?: Blob;
   thumbnail?: Blob;
+  crop?: CropCorners | null;
   error?: string;
 }
 
+type PageResult = { processed: Blob; thumbnail: Blob; crop: CropCorners | null };
 let worker: Worker | undefined;
 let nextJobId = 0;
 const pendingJobs = new Map<number, {
-  resolve: (value: { processed: Blob; thumbnail: Blob }) => void;
+  resolve: (value: PageResult) => void;
   reject: (error: Error) => void;
   timer: number;
 }>();
 
 function getWorker(): Worker {
   if (!worker) {
-    worker = new Worker(new URL("./image.worker.ts", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./image.worker.ts", import.meta.url), { type: "classic" });
     worker.onmessage = (event: MessageEvent<ProcessResult>) => {
       const job = pendingJobs.get(event.data.id);
       if (!job) return;
@@ -33,7 +38,7 @@ function getWorker(): Worker {
       if (event.data.error || !event.data.processed || !event.data.thumbnail) {
         job.reject(new Error(event.data.error ?? "Nepavyko apdoroti nuotraukos."));
       } else {
-        job.resolve({ processed: event.data.processed, thumbnail: event.data.thumbnail });
+        job.resolve({ processed: event.data.processed, thumbnail: event.data.thumbnail, crop: event.data.crop ?? null });
       }
     };
     worker.onerror = (event) => {
@@ -50,7 +55,7 @@ function getWorker(): Worker {
   return worker;
 }
 
-export function processPage(blob: Blob, mode: ProcessingMode, rotation = 0): Promise<{ processed: Blob; thumbnail: Blob }> {
+export function processPage(blob: Blob, mode: ProcessingMode, rotation = 0, crop?: CropCorners | null): Promise<PageResult> {
   return new Promise((resolve, reject) => {
     const id = ++nextJobId;
     const timer = window.setTimeout(() => {
@@ -61,7 +66,7 @@ export function processPage(blob: Blob, mode: ProcessingMode, rotation = 0): Pro
     }, 30_000);
     pendingJobs.set(id, { resolve, reject, timer });
     try {
-      getWorker().postMessage({ id, blob, mode, rotation } satisfies ProcessJob);
+      getWorker().postMessage({ id, blob, mode, rotation, crop, opencvUrl: new URL(opencvUrl, window.location.href).href } satisfies ProcessJob);
     } catch (error) {
       window.clearTimeout(timer);
       pendingJobs.delete(id);

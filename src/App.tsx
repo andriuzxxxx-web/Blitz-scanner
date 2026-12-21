@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
+import CropEditor from "./CropEditor";
 import { makeThumbnail, processPage } from "./scanner";
 import { loadProject, saveProject } from "./storage";
-import type { PdfQuality, ProcessingMode, ScanPage, ScanProject } from "./types";
+import type { CropCorners, PdfQuality, ProcessingMode, ScanPage, ScanProject } from "./types";
 
 type Screen = "home" | "camera";
 type PdfMessage = { id: number; progress?: number; bytes?: Uint8Array; error?: string };
@@ -40,6 +41,8 @@ function App() {
   const [pdfProgress, setPdfProgress] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<{ page: ScanPage; original: boolean } | null>(null);
+  const [editingCrop, setEditingCrop] = useState<ScanPage | null>(null);
+  const [cropError, setCropError] = useState("");
   const [streamError, setStreamError] = useState("");
   const [torchOn, setTorchOn] = useState(false);
   const [retakePageId, setRetakePageId] = useState<string | null>(null);
@@ -134,9 +137,11 @@ function App() {
     setNotice("");
     const added: ScanPage[] = [];
     let hadProcessingError = false;
+    let undetected = 0;
     for (const [index, file] of images.entries()) {
       try {
         const result = await processPage(file, processingMode);
+        if (processingMode !== "original" && !result.crop) undetected += 1;
         added.push({
           id: crypto.randomUUID(),
           name: file.name.replace(/\.[^.]+$/, "") || `Puslapis ${pages.length + index + 1}`,
@@ -146,6 +151,7 @@ function App() {
           mode: processingMode,
           group: 1,
           rotation: 0,
+          crop: result.crop,
         });
       } catch (error) {
         hadProcessingError = true;
@@ -165,8 +171,12 @@ function App() {
     }
     setProject((current) => current ? { ...current, pages: [...current.pages, ...added], updatedAt: Date.now() } : current);
     setBusy(false);
-    if (added.length && !hadProcessingError) setNotice(`${added.length} ${added.length === 1 ? "puslapis pridėtas" : "puslapiai pridėti"}.`);
-  }, [pages.length, processingMode, notice]);
+    if (added.length && !hadProcessingError) {
+      setNotice(undetected
+        ? `Pridėta: ${added.length}. ${undetected} puslapių ribų aptikti nepavyko — paspauskite „Apkirpti“.`
+        : `${added.length} ${added.length === 1 ? "puslapis pridėtas" : "puslapiai pridėti"}.`);
+    }
+  }, [pages.length, processingMode]);
 
   function choosePhotos(event: ChangeEvent<HTMLInputElement>) {
     if (event.target.files) void addImages(event.target.files);
@@ -201,11 +211,13 @@ function App() {
         setProject((current) => current ? {
           ...current,
           pages: current.pages.map((page) => page.id === retakePageId
-            ? { ...page, original: photo, processed: result.processed, thumbnail: result.thumbnail, rotation: 0 }
+            ? { ...page, original: photo, processed: result.processed, thumbnail: result.thumbnail, rotation: 0, crop: result.crop }
             : page),
           updatedAt: Date.now(),
         } : current);
-        setNotice(`„${currentPage.name}“ nufotografuotas iš naujo.`);
+        setNotice(result.crop || currentPage.mode === "original"
+          ? `„${currentPage.name}“ nufotografuotas iš naujo.`
+          : `„${currentPage.name}“ nufotografuotas, bet ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
         setRetakePageId(null);
       } catch (error) {
         setNotice(`Pakartotinis fotografavimas nepavyko: ${error instanceof Error ? error.message : "nežinoma klaida"}`);
@@ -242,11 +254,13 @@ function App() {
   async function reprocess(page: ScanPage, mode: ProcessingMode) {
     setBusy(true);
     try {
-      const result = await processPage(page.original, mode, page.rotation);
+      const result = await processPage(page.original, mode, page.rotation, page.crop ?? undefined);
       updatePages(pages.map((item) => item.id === page.id
-        ? { ...item, processed: result.processed, thumbnail: result.thumbnail, mode }
+        ? { ...item, processed: result.processed, thumbnail: result.thumbnail, crop: result.crop, mode }
         : item));
-      setNotice(`„${page.name}“ apdorotas.`);
+      setNotice(result.crop || mode === "original"
+        ? `„${page.name}“ apdorotas.`
+        : `„${page.name}“ ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
     } catch (error) {
       setNotice(`Apdorojimas nepavyko: ${error instanceof Error ? error.message : "nežinoma klaida"}`);
     } finally {
@@ -258,12 +272,36 @@ function App() {
     setBusy(true);
     try {
       const rotation = (page.rotation + 90) % 360;
-      const result = await processPage(page.original, page.mode, rotation);
+      const rotatedCrop: CropCorners | undefined = page.crop
+        ? [page.crop[3], page.crop[0], page.crop[1], page.crop[2]].map((point) => ({ x: 1 - point.y, y: point.x })) as CropCorners
+        : undefined;
+      const result = await processPage(page.original, page.mode, rotation, rotatedCrop);
       updatePages(pages.map((item) => item.id === page.id
-        ? { ...item, rotation, processed: result.processed, thumbnail: result.thumbnail }
+        ? { ...item, rotation, processed: result.processed, thumbnail: result.thumbnail, crop: result.crop }
         : item));
     } catch (error) {
       setNotice(`Pasukti nepavyko: ${error instanceof Error ? error.message : "nežinoma klaida"}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCrop(page: ScanPage, corners: CropCorners) {
+    setBusy(true);
+    setCropError("");
+    try {
+      const result = await processPage(page.original, page.mode, page.rotation, corners);
+      setProject((current) => current ? {
+        ...current,
+        pages: current.pages.map((item) => item.id === page.id
+          ? { ...item, processed: result.processed, thumbnail: result.thumbnail, crop: result.crop }
+          : item),
+        updatedAt: Date.now(),
+      } : current);
+      setEditingCrop(null);
+      setNotice(`„${page.name}“ apkirptas.`);
+    } catch (error) {
+      setCropError(error instanceof Error ? error.message : "Nepavyko apkirpti dokumento.");
     } finally {
       setBusy(false);
     }
@@ -356,6 +394,7 @@ function App() {
         <div className="camera-bottom">
           {streamError && <div className="camera-error">{streamError}</div>}
           {busy && <div className="camera-processing"><span className="spinner" /> Apdorojamas puslapis…</div>}
+          {!busy && notice && <div className="camera-processing" role="status">{notice}</div>}
           <div className="camera-actions">
             <button className="camera-gallery" onClick={() => importRef.current?.click()} aria-label="Įkelti nuotraukas">
               <Icon><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="8.5" cy="9" r="1.5" /><path d="m21 15-5-5L5 20" /></Icon>
@@ -458,6 +497,7 @@ function App() {
                     <button onClick={() => movePage(index, 1)} disabled={index === pages.length - 1 || busy} aria-label="Perkelti žemyn">↓</button>
                     <button onClick={() => void rotatePage(page)} disabled={busy} aria-label="Pasukti">↻</button>
                     <button onClick={() => setPreview({ page, original: true })} aria-label="Rodyti originalą">Orig.</button>
+                    <button onClick={() => { setCropError(""); setEditingCrop(page); }} disabled={busy} aria-label="Apkirpti puslapį">Apkirpti</button>
                     <button onClick={() => { setRetakePageId(page.id); setScreen("camera"); }} disabled={busy} aria-label="Fotografuoti puslapį iš naujo">Fotografuoti iš naujo</button>
                     <button onClick={() => void reprocess(page, processingMode)} disabled={busy} aria-label="Apdoroti iš naujo">↻ Filtras</button>
                     <button className="delete-page" onClick={() => updatePages(pages.filter((item) => item.id !== page.id))} disabled={busy} aria-label="Ištrinti puslapį">×</button>
@@ -500,6 +540,7 @@ function App() {
 
       {busy && screen === "home" && <div className="busy-indicator"><span className="spinner" /> Apdorojama nuotrauka…</div>}
       {notice && <div className="toast" role="status"><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Uždaryti">×</button></div>}
+      {editingCrop && <CropEditor page={editingCrop} saveError={cropError} onCancel={() => { if (!busy) setEditingCrop(null); }} onSave={(corners) => { if (!busy) void saveCrop(editingCrop, corners); }} />}
       {preview && <div className="modal-backdrop" onClick={() => setPreview(null)}>
         <section className="preview-modal" onClick={(event) => event.stopPropagation()}>
           <header><div><span className="eyebrow">PUSLAPIO PERŽIŪRA</span><h3>{preview.page.name}</h3></div><button className="modal-close" onClick={() => setPreview(null)} aria-label="Uždaryti">×</button></header>

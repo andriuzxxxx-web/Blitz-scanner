@@ -1,60 +1,145 @@
-import type { ProcessingMode } from "./types";
+type CV = import("@techstark/opencv-js").CV;
+type CropCorners = import("./types").CropCorners;
+type Point = import("./types").Point;
+type ProcessingMode = import("./types").ProcessingMode;
 
 interface ProcessJob {
   id: number;
   blob: Blob;
   mode: ProcessingMode;
   rotation: number;
+  crop?: CropCorners | null;
+  opencvUrl: string;
 }
 
-function findDocumentBounds(image: OffscreenCanvas) {
-  const scale = Math.min(1, 720 / Math.max(image.width, image.height));
+let cvPromise: Promise<{ runtime: CV }> | undefined;
+
+function getOpenCv(opencvUrl: string) {
+  if (!cvPromise) {
+    cvPromise = new Promise((resolve, reject) => {
+      try {
+        importScripts(opencvUrl);
+        const runtime = globalThis.cv;
+        if (runtime.Mat) {
+          resolve({ runtime });
+        } else {
+          const timer = setTimeout(() => reject(new Error("Nepavyko paleisti dokumentų atpažinimo.")), 20_000);
+          runtime.onRuntimeInitialized = () => {
+            clearTimeout(timer);
+            resolve({ runtime });
+          };
+        }
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+  return cvPromise;
+}
+
+function orderCorners(points: Point[]): CropCorners | null {
+  const sum = (p: Point) => p.x + p.y;
+  const diff = (p: Point) => p.x - p.y;
+  const corners: CropCorners = [
+    points.reduce((a, b) => sum(a) < sum(b) ? a : b),
+    points.reduce((a, b) => diff(a) > diff(b) ? a : b),
+    points.reduce((a, b) => sum(a) > sum(b) ? a : b),
+    points.reduce((a, b) => diff(a) < diff(b) ? a : b),
+  ];
+  return new Set(corners).size === 4 ? corners : null;
+}
+
+function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null {
+  const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
   const width = Math.max(1, Math.round(image.width * scale));
   const height = Math.max(1, Math.round(image.height * scale));
   const sample = new OffscreenCanvas(width, height);
   const sampleContext = sample.getContext("2d", { willReadFrequently: true });
   if (!sampleContext) throw new Error("Nepavyko paruošti dokumento aptikimui.");
   sampleContext.drawImage(image, 0, 0, width, height);
-
-  const imageData = sampleContext.getImageData(0, 0, width, height);
-  const { data } = imageData;
-  const horizontal = new Uint16Array(height);
-  const vertical = new Uint16Array(width);
-  const luminance = (x: number, y: number) => {
-    const offset = (y * width + x) * 4;
-    return data[offset] * 0.299 + data[offset + 1] * 0.587 + data[offset + 2] * 0.114;
-  };
-  for (let y = 1; y < height - 1; y += 1) {
-    for (let x = 1; x < width - 1; x += 1) {
-      if (Math.abs(luminance(x, y + 1) - luminance(x, y - 1)) > 52) horizontal[y] += 1;
-      if (Math.abs(luminance(x + 1, y) - luminance(x - 1, y)) > 52) vertical[x] += 1;
-    }
-  }
-  const strongest = (values: Uint16Array, start: number, end: number, minimum: number) => {
-    let bestIndex = -1;
-    let bestValue = minimum;
-    for (let index = start; index < end; index += 1) {
-      if (values[index] > bestValue) {
-        bestValue = values[index];
-        bestIndex = index;
+  const source = cv.matFromImageData(sampleContext.getImageData(0, 0, width, height));
+  const gray = new cv.Mat();
+  const blurred = new cv.Mat();
+  const edges = new cv.Mat();
+  const contours = new cv.MatVector();
+  const hierarchy = new cv.Mat();
+  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+  let best: CropCorners | null = null;
+  let bestArea = 0;
+  try {
+    cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
+    cv.Canny(blurred, edges, 35, 110);
+    cv.dilate(edges, edges, kernel);
+    cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    for (let index = 0; index < contours.size(); index += 1) {
+      const contour = contours.get(index);
+      const approx = new cv.Mat();
+      try {
+        const area = Math.abs(cv.contourArea(contour));
+        if (area < width * height * 0.12 || area <= bestArea) continue;
+        cv.approxPolyDP(contour, approx, 0.02 * cv.arcLength(contour, true), true);
+        if (approx.rows !== 4 || !cv.isContourConvex(approx)) continue;
+        const points = Array.from({ length: 4 }, (_, i) => ({
+          x: approx.intAt(i, 0) / width,
+          y: approx.intAt(i, 1) / height,
+        }));
+        const ordered = orderCorners(points);
+        if (ordered) {
+          best = ordered;
+          bestArea = area;
+        }
+      } finally {
+        contour.delete();
+        approx.delete();
       }
     }
-    return bestIndex;
-  };
-  const top = strongest(horizontal, 1, Math.floor(height * 0.46), width * 0.32);
-  const bottom = strongest(horizontal, Math.floor(height * 0.54), height - 1, width * 0.32);
-  const left = strongest(vertical, 1, Math.floor(width * 0.46), height * 0.32);
-  const right = strongest(vertical, Math.floor(width * 0.54), width - 1, height * 0.32);
-  if (top < 0 || bottom < 0 || left < 0 || right < 0) return null;
-  if (bottom - top < height * 0.24 || right - left < width * 0.24) return null;
-  const paddingX = Math.round(width * 0.008);
-  const paddingY = Math.round(height * 0.008);
-  return {
-    x: Math.max(0, Math.round((left - paddingX) / scale)),
-    y: Math.max(0, Math.round((top - paddingY) / scale)),
-    width: Math.min(image.width, Math.round((right + paddingX) / scale)) - Math.max(0, Math.round((left - paddingX) / scale)),
-    height: Math.min(image.height, Math.round((bottom + paddingY) / scale)) - Math.max(0, Math.round((top - paddingY) / scale)),
-  };
+  } finally {
+    source.delete();
+    gray.delete();
+    blurred.delete();
+    edges.delete();
+    contours.delete();
+    hierarchy.delete();
+    kernel.delete();
+  }
+  return best;
+}
+
+function rectify(cv: CV, image: OffscreenCanvas, crop: CropCorners) {
+  const points = crop.map((p) => ({ x: p.x * image.width, y: p.y * image.height }));
+  const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  const width = Math.round(Math.max(distance(points[0], points[1]), distance(points[3], points[2])));
+  const height = Math.round(Math.max(distance(points[0], points[3]), distance(points[1], points[2])));
+  const crosses = points.map((point, i) => {
+    const next = points[(i + 1) % 4];
+    const after = points[(i + 2) % 4];
+    return (next.x - point.x) * (after.y - next.y) - (next.y - point.y) * (after.x - next.x);
+  });
+  if (width < 10 || height < 10 || crosses.some((cross) => cross <= 0)) {
+    throw new Error("Netinkamos apkirpimo ribos. Sudėkite kampus aplink dokumentą eilės tvarka.");
+  }
+  const context = image.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("Nepavyko perskaityti vaizdo.");
+  const source = cv.matFromImageData(context.getImageData(0, 0, image.width, image.height));
+  const destination = new cv.Mat();
+  const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, points.flatMap((p) => [p.x, p.y]));
+  const destinationPoints = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, width - 1, 0, width - 1, height - 1, 0, height - 1]);
+  const transform = cv.getPerspectiveTransform(sourcePoints, destinationPoints);
+  try {
+    cv.warpPerspective(source, destination, transform, new cv.Size(width, height), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+    const output = new OffscreenCanvas(width, height);
+    const outputContext = output.getContext("2d");
+    if (!outputContext) throw new Error("Nepavyko apkirpti dokumento.");
+    outputContext.putImageData(new ImageData(new Uint8ClampedArray(destination.data), width, height), 0, 0);
+    return output;
+  } finally {
+    source.delete();
+    destination.delete();
+    sourcePoints.delete();
+    destinationPoints.delete();
+    transform.delete();
+  }
 }
 
 function enhance(canvas: OffscreenCanvas, mode: ProcessingMode) {
@@ -95,9 +180,9 @@ async function makeThumbnail(blob: Blob): Promise<Blob> {
   return canvas.convertToBlob({ type: "image/jpeg", quality: 0.78 });
 }
 
-async function processPage(blob: Blob, mode: ProcessingMode, rotation: number) {
-  if (mode === "original" && rotation % 360 === 0) {
-    return { processed: blob, thumbnail: await makeThumbnail(blob) };
+async function processPage(blob: Blob, mode: ProcessingMode, rotation: number, opencvUrl: string, selectedCrop?: CropCorners | null) {
+  if (mode === "original" && rotation % 360 === 0 && !selectedCrop) {
+    return { processed: blob, thumbnail: await makeThumbnail(blob), crop: null };
   }
   const image = await createImageBitmap(blob);
   const scale = Math.min(1, 2600 / Math.max(image.width, image.height));
@@ -124,25 +209,21 @@ async function processPage(blob: Blob, mode: ProcessingMode, rotation: number) {
     output = rotated;
   }
 
-  if (mode !== "original") {
-    const bounds = findDocumentBounds(output);
-    if (bounds) {
-      const cropped = new OffscreenCanvas(bounds.width, bounds.height);
-      const cropContext = cropped.getContext("2d");
-      if (!cropContext) throw new Error("Nepavyko apkirpti dokumento.");
-      cropContext.drawImage(output, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
-      output = cropped;
-    }
-    enhance(output, mode);
+  let crop = selectedCrop ?? null;
+  if (mode !== "original" || crop) {
+    const { runtime } = await getOpenCv(opencvUrl);
+    if (selectedCrop === undefined && mode !== "original") crop = findDocumentCorners(runtime, output);
+    if (crop) output = rectify(runtime, output, crop);
   }
+  enhance(output, mode);
   const processed = await output.convertToBlob({ type: "image/jpeg", quality: 0.94 });
-  return { processed, thumbnail: await makeThumbnail(processed) };
+  return { processed, thumbnail: await makeThumbnail(processed), crop };
 }
 
 self.onmessage = async (event: MessageEvent<ProcessJob>) => {
-  const { id, blob, mode, rotation } = event.data;
+  const { id, blob, mode, rotation, crop, opencvUrl } = event.data;
   try {
-    const result = await processPage(blob, mode, rotation);
+    const result = await processPage(blob, mode, rotation, opencvUrl, crop);
     self.postMessage({ id, ...result });
   } catch (error) {
     self.postMessage({ id, error: error instanceof Error ? error.message : "Nepavyko apdoroti nuotraukos." });

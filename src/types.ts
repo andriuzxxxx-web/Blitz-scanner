@@ -1,5 +1,7 @@
 export type ProcessingMode = "original" | "color" | "document";
 export type PdfQuality = "high" | "balanced" | "small";
+export type Point = { x: number; y: number };
+export type CropCorners = [Point, Point, Point, Point];
 
 export interface ScanPage {
   id: string;
@@ -10,6 +12,7 @@ export interface ScanPage {
   mode: ProcessingMode;
   group: number;
   rotation: number;
+  crop?: CropCorners | null;
 }
 
 export interface ScanProject {
