@@ -69,7 +69,7 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
   try {
     cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
-    cv.Canny(blurred, edges, 35, 110);
+    cv.Canny(blurred, edges, 12, 42);
     cv.dilate(edges, edges, kernel);
     cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
     for (let index = 0; index < contours.size(); index += 1) {
