@@ -176,12 +176,54 @@ function enhance(canvas: OffscreenCanvas, mode: ProcessingMode) {
       }
     }
   } else {
-    for (let i = 0; i < pixels.length; i += 4) {
-      const gray = pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114;
-      const enhanced = Math.max(0, Math.min(255, (gray - 118) * 1.14 + 132));
-      pixels[i] = enhanced;
-      pixels[i + 1] = enhanced;
-      pixels[i + 2] = enhanced;
+    const { width, height } = canvas;
+    const stride = width + 1;
+    const integral = new Uint32Array(stride * (height + 1));
+    const grayscale = new Uint8Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      let rowSum = 0;
+      for (let x = 0; x < width; x += 1) {
+        const pixel = (y * width + x) * 4;
+        const gray = Math.round(pixels[pixel] * 0.299 + pixels[pixel + 1] * 0.587 + pixels[pixel + 2] * 0.114);
+        grayscale[y * width + x] = gray;
+        rowSum += gray;
+        integral[(y + 1) * stride + x + 1] = integral[y * stride + x + 1] + rowSum;
+      }
+    }
+
+    const radius = Math.max(4, Math.round(Math.min(width, height) / 80));
+    for (let y = 0; y < height; y += 1) {
+      const top = Math.max(0, y - radius);
+      const bottom = Math.min(height, y + radius + 1);
+      for (let x = 0; x < width; x += 1) {
+        const left = Math.max(0, x - radius);
+        const right = Math.min(width, x + radius + 1);
+        const localSum = integral[bottom * stride + right] - integral[top * stride + right]
+          - integral[bottom * stride + left] + integral[top * stride + left];
+        const localMean = localSum / ((bottom - top) * (right - left));
+        const gray = grayscale[y * width + x];
+
+        let sharpSum = 0;
+        let sharpCount = 0;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const neighborY = y + dy;
+            const neighborX = x + dx;
+            if (neighborY >= 0 && neighborY < height && neighborX >= 0 && neighborX < width) {
+              sharpSum += grayscale[neighborY * width + neighborX];
+              sharpCount += 1;
+            }
+          }
+        }
+        const sharpMean = sharpSum / sharpCount;
+        const enhanced = Math.max(0, Math.min(255,
+          gray + (gray - localMean) * 0.9 + (255 - localMean) * 0.38 + (gray - sharpMean) * 0.45,
+        ));
+        const pixel = (y * width + x) * 4;
+        pixels[pixel] = enhanced;
+        pixels[pixel + 1] = enhanced;
+        pixels[pixel + 2] = enhanced;
+      }
     }
   }
   context.putImageData(image, 0, 0);

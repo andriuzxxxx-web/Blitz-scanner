@@ -6,10 +6,11 @@ async function uploadDocument(
   blank = false,
   contrast: "normal" | "low" | "very-low" = "normal",
   surface: "normal" | "white-on-black" | "black-on-white" = "normal",
+  fadedText = false,
 ) {
   await page.goto("./");
   await page.locator("input[type=file]").waitFor({ state: "attached" });
-  await page.evaluate(async ({ blankImage, contrast, surface }) => {
+  await page.evaluate(async ({ blankImage, contrast, surface, fadedText }) => {
     const canvas = document.createElement("canvas");
     canvas.width = 900;
     canvas.height = 1100;
@@ -34,9 +35,9 @@ async function uploadDocument(
       ctx.lineTo(110, 900);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = "#333";
-      ctx.font = "30px sans-serif";
-      ctx.fillText("Testinis dokumentas", 240, 260);
+      ctx.fillStyle = fadedText ? "#c7c7c7" : "#333";
+      ctx.font = fadedText ? "bold 34px sans-serif" : "30px sans-serif";
+      ctx.fillText(fadedText ? "Sunkiai įskaitomas tekstas" : "Testinis dokumentas", 240, 260);
     }
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Cannot create image")), "image/png");
@@ -47,7 +48,7 @@ async function uploadDocument(
     files.items.add(new File([blob], "testas.png", { type: "image/png" }));
     input.files = files.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-  }, { blankImage: blank, contrast, surface });
+  }, { blankImage: blank, contrast, surface, fadedText });
 }
 
 async function getSavedPage(page: Page) {
@@ -69,6 +70,30 @@ async function getSavedPage(page: Page) {
       width: image.width,
       height: image.height,
       originalSize: saved.original.size,
+      textContrast: (() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Canvas unavailable");
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, image.width, image.height).data;
+        const histogram = new Uint32Array(256);
+        for (let pixel = 0; pixel < pixels.length; pixel += 4) {
+          const gray = Math.round(pixels[pixel] * 0.299 + pixels[pixel + 1] * 0.587 + pixels[pixel + 2] * 0.114);
+          histogram[gray] += 1;
+        }
+        const percentile = (fraction: number) => {
+          const target = image.width * image.height * fraction;
+          let count = 0;
+          for (let gray = 0; gray < histogram.length; gray += 1) {
+            count += histogram[gray];
+            if (count >= target) return gray;
+          }
+          return 255;
+        };
+        return percentile(0.5) - percentile(0.02);
+      })(),
     };
     image.close();
     db.close();
@@ -108,6 +133,18 @@ test("detects a very low-contrast page edge", async ({ page }) => {
   expect(saved.crop).toHaveLength(4);
   expect(saved.width).toBeLessThan(720);
   expect(saved.height).toBeLessThan(900);
+});
+
+test("increases contrast for faded text in document mode", async ({ page }) => {
+  await uploadDocument(page, false, "normal", "normal", true);
+  await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
+  const enhancedContrast = (await getSavedPage(page)).textContrast;
+  await page.locator(".pdf-controls select").first().selectOption("original");
+  await page.getByRole("button", { name: "Apdoroti iš naujo" }).click();
+  await expect(page.getByText("„testas“ apdorotas.")).toBeVisible();
+  await expect(page.getByText("Išsaugota", { exact: true })).toBeVisible();
+  const originalContrast = (await getSavedPage(page)).textContrast;
+  expect(enhancedContrast).toBeGreaterThan(originalContrast * 1.15);
 });
 
 test("detects a light document on a dark background", async ({ page }) => {

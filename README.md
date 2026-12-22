@@ -20,7 +20,7 @@ The GitHub Actions workflow builds the app with the `/Blitz-scanner/` base path 
 ## MVP features
 
 - Rear-camera capture and multi-image import.
-- Local document-edge detection, automatic perspective correction, manual corner adjustment and color/document enhancement.
+- Local document-edge detection, automatic perspective correction, manual corner adjustment and adaptive contrast/sharpening in document mode.
 - Original-image retention, page preview, rotation, reordering, deletion, naming and grouping.
 - IndexedDB project recovery after closing the tab.
 - A4 PDF export in a worker, with quality/file-size presets and optional one-PDF-per-group export.
