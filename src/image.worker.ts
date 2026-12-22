@@ -80,6 +80,10 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
           x: approx.intAt(i, 0) / width,
           y: approx.intAt(i, 1) / height,
         }));
+        const frameCorners = points.filter((point) =>
+          Math.min(point.x, point.y, 1 - point.x, 1 - point.y) < 0.045,
+        ).length;
+        if (frameCorners >= 3) continue;
         const ordered = orderCorners(points);
         if (ordered) {
           best = ordered;

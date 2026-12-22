@@ -7,10 +7,11 @@ async function uploadDocument(
   contrast: "normal" | "low" | "very-low" = "normal",
   surface: "normal" | "white-on-black" | "black-on-white" = "normal",
   fadedText = false,
+  frameDistractor = false,
 ) {
   await page.goto("./");
   await page.locator("input[type=file]").waitFor({ state: "attached" });
-  await page.evaluate(async ({ blankImage, contrast, surface, fadedText }) => {
+  await page.evaluate(async ({ blankImage, contrast, surface, fadedText, frameDistractor }) => {
     const canvas = document.createElement("canvas");
     canvas.width = 900;
     canvas.height = 1100;
@@ -22,6 +23,11 @@ async function uploadDocument(
         ? "#fff"
         : contrast === "very-low" ? "rgb(220,220,220)" : contrast === "low" ? "rgb(205,205,205)" : "#777";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (frameDistractor) {
+      ctx.strokeStyle = "#bbb";
+      ctx.lineWidth = 8;
+      ctx.strokeRect(12, 12, 876, 1076);
+    }
     if (!blankImage) {
       ctx.fillStyle = surface === "white-on-black"
         ? "#eee"
@@ -48,7 +54,7 @@ async function uploadDocument(
     files.items.add(new File([blob], "testas.png", { type: "image/png" }));
     input.files = files.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-  }, { blankImage: blank, contrast, surface, fadedText });
+  }, { blankImage: blank, contrast, surface, fadedText, frameDistractor });
 }
 
 async function getSavedPage(page: Page) {
@@ -131,6 +137,20 @@ test("detects a very low-contrast page edge", async ({ page }) => {
   await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
   const saved = await getSavedPage(page);
   expect(saved.crop).toHaveLength(4);
+  expect(saved.width).toBeLessThan(720);
+  expect(saved.height).toBeLessThan(900);
+});
+
+test("ignores a near-frame rectangular background when cropping a document", async ({ page }) => {
+  await uploadDocument(page, false, "normal", "normal", false, true);
+  await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
+  const saved = await getSavedPage(page);
+  expect(saved.crop).toHaveLength(4);
+  const expected = [[160, 105], [720, 160], [785, 945], [110, 900]];
+  saved.crop!.forEach((point, index) => {
+    expect(Math.abs(point.x * 900 - expected[index][0])).toBeLessThan(20);
+    expect(Math.abs(point.y * 1100 - expected[index][1])).toBeLessThan(20);
+  });
   expect(saved.width).toBeLessThan(720);
   expect(saved.height).toBeLessThan(900);
 });
