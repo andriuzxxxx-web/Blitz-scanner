@@ -49,7 +49,96 @@ function orderCorners(points: Point[]): CropCorners | null {
   return new Set(corners).size === 4 ? corners : null;
 }
 
-function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null {
+function findBrokenDocumentEdges(cv: CV, blurred: InstanceType<typeof cv.Mat>, width: number, height: number): CropCorners | null {
+  const edges = new cv.Mat();
+  const lines = new cv.Mat();
+  try {
+    cv.Canny(blurred, edges, 12, 42);
+    cv.HoughLinesP(edges, lines, 1, Math.PI / 180, 40, Math.min(width, height) * 0.1, 12);
+    const segments: { x1: number; y1: number; x2: number; y2: number; angle: number; length: number }[] = [];
+    for (let i = 0; i < lines.rows; i += 1) {
+      const [x1, y1, x2, y2] = Array.from(lines.data32S.slice(i * 4, i * 4 + 4));
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const normalized = ((angle + Math.PI * 1.5) % Math.PI) - Math.PI / 2;
+      segments.push({ x1, y1, x2, y2, angle: normalized, length: Math.hypot(x2 - x1, y2 - y1) });
+    }
+
+    const binSize = Math.PI / 36;
+    let dominantAngle = 0;
+    let dominantWeight = 0;
+    for (let angle = -Math.PI / 4; angle <= Math.PI / 4; angle += binSize) {
+      const weight = segments.reduce((sum, segment) =>
+        sum + (Math.abs(segment.angle - angle) < binSize ? segment.length : 0), 0);
+      if (weight > dominantWeight) {
+        dominantWeight = weight;
+        dominantAngle = angle;
+      }
+    }
+    if (dominantWeight < width * 2) return null;
+
+    type Line = { slope: number; intercept: number; position: number; length: number };
+    const horizontal: Line[] = [];
+    const vertical: Line[] = [];
+    for (const segment of segments) {
+      const { x1, y1, x2, y2, angle, length } = segment;
+      if (Math.abs(angle - dominantAngle) < binSize * 0.65 && x1 !== x2) {
+        const slope = (y2 - y1) / (x2 - x1);
+        const intercept = y1 - slope * x1;
+        const position = intercept + slope * width / 2;
+        if (position > height * 0.03 && position < height * 0.98) {
+          horizontal.push({ slope, intercept, position, length });
+        }
+      } else if (Math.abs(Math.abs(angle - dominantAngle) - Math.PI / 2) < binSize * 1.5 && y1 !== y2) {
+        const slope = (x2 - x1) / (y2 - y1);
+        const intercept = x1 - slope * y1;
+        const position = intercept + slope * height / 2;
+        if (position > width * 0.01 && position < width * 0.99) {
+          vertical.push({ slope, intercept, position, length });
+        }
+      }
+    }
+
+    const choose = (candidates: Line[], limit: number, span: number, first: boolean) => {
+      const eligible = candidates.filter((line) => first ? line.position < limit / 2 : line.position > limit / 2);
+      eligible.sort((a, b) => first ? a.position - b.position : b.position - a.position);
+      return eligible.find((line) => {
+        const support = eligible.reduce((sum, other) =>
+          sum + (Math.abs(other.position - line.position) < limit * 0.02 ? other.length : 0), 0);
+        return support >= span * 0.1;
+      });
+    };
+    const top = choose(horizontal, height, width, true);
+    const bottom = choose(horizontal, height, width, false);
+    const left = choose(vertical, width, height, true);
+    const right = choose(vertical, width, height, false);
+    if (!top || !bottom || !left || !right) return null;
+    if (bottom.position - top.position < height * 0.3 || right.position - left.position < width * 0.3) return null;
+
+    const intersection = (h: Line, v: Line): Point => {
+      const x = (v.slope * h.intercept + v.intercept) / (1 - v.slope * h.slope);
+      const y = h.slope * x + h.intercept;
+      return { x: Math.max(0, Math.min(1, x / width)), y: Math.max(0, Math.min(1, y / height)) };
+    };
+    const corners: CropCorners = [intersection(top, left), intersection(top, right), intersection(bottom, right), intersection(bottom, left)];
+    const center = corners.reduce((sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }), { x: 0, y: 0 });
+    const expand = (point: Point): Point => ({
+      x: Math.max(0, Math.min(1, center.x + (point.x - center.x) * 1.04)),
+      y: Math.max(0, Math.min(1, center.y + (point.y - center.y) * 1.04)),
+    });
+    const expanded: CropCorners = [expand(corners[0]), expand(corners[1]), expand(corners[2]), expand(corners[3])];
+    const valid = expanded.every((point, index) => {
+      const next = expanded[(index + 1) % 4];
+      const after = expanded[(index + 2) % 4];
+      return (next.x - point.x) * (after.y - next.y) - (next.y - point.y) * (after.x - next.x) > 0.001;
+    });
+    return valid ? expanded : null;
+  } finally {
+    edges.delete();
+    lines.delete();
+  }
+}
+
+function findDocumentCorners(cv: CV, image: OffscreenCanvas): { crop: CropCorners | null; estimated: boolean } {
   const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
   const width = Math.max(1, Math.round(image.width * scale));
   const height = Math.max(1, Math.round(image.height * scale));
@@ -65,6 +154,7 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
   const hierarchy = new cv.Mat();
   const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(7, 7));
   let best: CropCorners | null = null;
+  let estimated = false;
   let bestArea = 0;
   const inspectContours = (edgeMap: InstanceType<typeof cv.Mat>) => {
     cv.findContours(edgeMap, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
@@ -117,6 +207,10 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
     cv.adaptiveThreshold(blurred, thresholded, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, 31, 5);
     cv.morphologyEx(thresholded, closed, cv.MORPH_CLOSE, kernel);
     inspectContours(closed);
+    if (!best) {
+      best = findBrokenDocumentEdges(cv, blurred, width, height);
+      estimated = !!best;
+    }
   } finally {
     source.delete();
     gray.delete();
@@ -128,7 +222,7 @@ function findDocumentCorners(cv: CV, image: OffscreenCanvas): CropCorners | null
     thresholded.delete();
     closed.delete();
   }
-  return best;
+  return { crop: best, estimated };
 }
 
 function rectify(cv: CV, image: OffscreenCanvas, crop: CropCorners) {
@@ -249,7 +343,7 @@ async function makeThumbnail(blob: Blob): Promise<Blob> {
 
 async function processPage(blob: Blob, mode: ProcessingMode, rotation: number, opencvUrl: string, selectedCrop?: CropCorners | null) {
   if (mode === "original" && rotation % 360 === 0 && !selectedCrop) {
-    return { processed: blob, thumbnail: await makeThumbnail(blob), crop: null };
+    return { processed: blob, thumbnail: await makeThumbnail(blob), crop: null, estimated: false };
   }
   const image = await createImageBitmap(blob);
   const scale = Math.min(1, 2600 / Math.max(image.width, image.height));
@@ -277,14 +371,19 @@ async function processPage(blob: Blob, mode: ProcessingMode, rotation: number, o
   }
 
   let crop = selectedCrop ?? null;
+  let estimated = false;
   if (mode !== "original" || crop) {
     const { runtime } = await getOpenCv(opencvUrl);
-    if (selectedCrop === undefined && mode !== "original") crop = findDocumentCorners(runtime, output);
+    if (selectedCrop === undefined && mode !== "original") {
+      const detected = findDocumentCorners(runtime, output);
+      crop = detected.crop;
+      estimated = detected.estimated;
+    }
     if (crop) output = rectify(runtime, output, crop);
   }
   enhance(output, mode);
   const processed = await output.convertToBlob({ type: "image/jpeg", quality: 0.94 });
-  return { processed, thumbnail: await makeThumbnail(processed), crop };
+  return { processed, thumbnail: await makeThumbnail(processed), crop, estimated };
 }
 
 self.onmessage = async (event: MessageEvent<ProcessJob>) => {

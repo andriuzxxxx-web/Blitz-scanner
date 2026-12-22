@@ -15,10 +15,11 @@ interface ProcessResult {
   processed?: Blob;
   thumbnail?: Blob;
   crop?: CropCorners | null;
+  estimated?: boolean;
   error?: string;
 }
 
-type PageResult = { processed: Blob; thumbnail: Blob; crop: CropCorners | null };
+type PageResult = { processed: Blob; thumbnail: Blob; crop: CropCorners | null; estimated: boolean };
 let worker: Worker | undefined;
 let nextJobId = 0;
 const pendingJobs = new Map<number, {
@@ -38,7 +39,7 @@ function getWorker(): Worker {
       if (event.data.error || !event.data.processed || !event.data.thumbnail) {
         job.reject(new Error(event.data.error ?? "Nepavyko apdoroti nuotraukos."));
       } else {
-        job.resolve({ processed: event.data.processed, thumbnail: event.data.thumbnail, crop: event.data.crop ?? null });
+        job.resolve({ processed: event.data.processed, thumbnail: event.data.thumbnail, crop: event.data.crop ?? null, estimated: event.data.estimated ?? false });
       }
     };
     worker.onerror = (event) => {

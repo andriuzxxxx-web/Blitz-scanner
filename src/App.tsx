@@ -138,10 +138,12 @@ function App() {
     const added: ScanPage[] = [];
     let hadProcessingError = false;
     let undetected = 0;
+    let estimated = 0;
     for (const [index, file] of images.entries()) {
       try {
         const result = await processPage(file, processingMode);
         if (processingMode !== "original" && !result.crop) undetected += 1;
+        if (result.estimated) estimated += 1;
         added.push({
           id: crypto.randomUUID(),
           name: file.name.replace(/\.[^.]+$/, "") || `Puslapis ${pages.length + index + 1}`,
@@ -172,9 +174,10 @@ function App() {
     setProject((current) => current ? { ...current, pages: [...current.pages, ...added], updatedAt: Date.now() } : current);
     setBusy(false);
     if (added.length && !hadProcessingError) {
-      setNotice(undetected
-        ? `Pridėta: ${added.length}. ${undetected} puslapių ribų aptikti nepavyko — paspauskite „Apkirpti“.`
-        : `${added.length} ${added.length === 1 ? "puslapis pridėtas" : "puslapiai pridėti"}.`);
+      const messages = [`${added.length} ${added.length === 1 ? "puslapis pridėtas" : "puslapiai pridėti"}.`];
+      if (undetected) messages.push(`${undetected} puslapių ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
+      if (estimated) messages.push(`${estimated} puslapių ribos nustatytos apytiksliai — patikrinkite ir, jei reikia, paspauskite „Apkirpti“.`);
+      setNotice(messages.join(" "));
     }
   }, [pages.length, processingMode]);
 
@@ -215,9 +218,11 @@ function App() {
             : page),
           updatedAt: Date.now(),
         } : current);
-        setNotice(result.crop || currentPage.mode === "original"
-          ? `„${currentPage.name}“ nufotografuotas iš naujo.`
-          : `„${currentPage.name}“ nufotografuotas, bet ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
+        setNotice(result.estimated
+          ? `„${currentPage.name}“ ribos nustatytos apytiksliai — patikrinkite apkirpimą.`
+          : result.crop || currentPage.mode === "original"
+            ? `„${currentPage.name}“ nufotografuotas iš naujo.`
+            : `„${currentPage.name}“ nufotografuotas, bet ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
         setRetakePageId(null);
       } catch (error) {
         setNotice(`Pakartotinis fotografavimas nepavyko: ${error instanceof Error ? error.message : "nežinoma klaida"}`);
@@ -258,9 +263,11 @@ function App() {
       updatePages(pages.map((item) => item.id === page.id
         ? { ...item, processed: result.processed, thumbnail: result.thumbnail, crop: result.crop, mode }
         : item));
-      setNotice(result.crop || mode === "original"
-        ? `„${page.name}“ apdorotas.`
-        : `„${page.name}“ ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
+      setNotice(result.estimated
+        ? `„${page.name}“ ribos nustatytos apytiksliai — patikrinkite apkirpimą.`
+        : result.crop || mode === "original"
+          ? `„${page.name}“ apdorotas.`
+          : `„${page.name}“ ribų aptikti nepavyko — paspauskite „Apkirpti“.`);
     } catch (error) {
       setNotice(`Apdorojimas nepavyko: ${error instanceof Error ? error.message : "nežinoma klaida"}`);
     } finally {
@@ -535,7 +542,7 @@ function App() {
 
       <footer className="footer">
         <span><span className="privacy-dot" /> Jūsų dokumentai apdorojami tik šiame įrenginyje.</span>
-        <span>BLITZ SCANNER <b>·</b> 01</span>
+        <span>BLITZ SCANNER <b>·</b> v{__APP_VERSION__}</span>
       </footer>
 
       {busy && screen === "home" && <div className="busy-indicator"><span className="spinner" /> Apdorojama nuotrauka…</div>}
@@ -549,6 +556,13 @@ function App() {
             <button className={preview.original ? "selected" : ""} onClick={() => setPreview({ ...preview, original: true })}>Originalas</button>
           </div>
           <div className="preview-image"><PageImage blob={preview.original ? preview.page.original : preview.page.processed} alt={preview.page.name} /></div>
+          <div className="crop-actions">
+            <button className="button button-secondary" disabled={busy} onClick={() => {
+              setCropError("");
+              setEditingCrop(preview.page);
+              setPreview(null);
+            }}>Taisyti apkirpimą</button>
+          </div>
         </section>
       </div>}
     </main>

@@ -58,6 +58,7 @@ async function uploadDocument(
 }
 
 async function getSavedPage(page: Page) {
+  await expect(page.getByText("Išsaugota", { exact: true })).toBeVisible();
   return page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("blitz-scanner");
@@ -155,6 +156,60 @@ test("ignores a near-frame rectangular background when cropping a document", asy
   expect(saved.height).toBeLessThan(900);
 });
 
+test("reconstructs a document with broken edges on a busy light background", async ({ page }) => {
+  await page.goto("./");
+  await page.locator("input[type=file]").waitFor({ state: "attached" });
+  await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 900;
+    canvas.height = 1100;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    ctx.fillStyle = "#d2d2d2";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#858585";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(20, 45, 180, 160);
+    ctx.font = "22px sans-serif";
+    ctx.fillStyle = "#777";
+    ctx.fillText("Background", 30, 95);
+    const segment = (x1: number, y1: number, x2: number, y2: number) => {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    };
+    segment(20, 320, 250, 278);
+    segment(420, 247, 670, 200);
+    segment(20, 320, 55, 500);
+    segment(105, 760, 150, 1000);
+    segment(670, 200, 730, 500);
+    segment(770, 700, 840, 930);
+    segment(170, 1045, 400, 1006);
+    segment(600, 980, 840, 930);
+    for (let y = 450; y <= 900; y += 55) segment(100, y, 700, y - 110);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Cannot create image")), "image/png");
+    });
+    const input = document.querySelector<HTMLInputElement>("input[type=file]");
+    if (!input) throw new Error("Upload input not found");
+    const files = new DataTransfer();
+    files.items.add(new File([blob], "broken.png", { type: "image/png" }));
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/ribos nustatytos apytiksliai/)).toBeVisible();
+  await expect(page.getByText("Išsaugota", { exact: true })).toBeVisible();
+  const { crop } = await getSavedPage(page);
+  expect(crop).toHaveLength(4);
+  const expected = [[20, 320], [670, 200], [840, 930], [170, 1045]];
+  crop!.forEach((point, index) => {
+    expect(Math.abs(point.x * 900 - expected[index][0])).toBeLessThan(80);
+    expect(Math.abs(point.y * 1100 - expected[index][1])).toBeLessThan(80);
+  });
+});
+
 test("increases contrast for faded text in document mode", async ({ page }) => {
   await uploadDocument(page, false, "normal", "normal", true);
   await expect(page.getByText("1 puslapis pridėtas.")).toBeVisible({ timeout: 30_000 });
@@ -188,7 +243,8 @@ test("detects a dark document on a light background", async ({ page }) => {
 test("allows manual crop when no document edges are found and preserves it on reload", async ({ page }) => {
   await uploadDocument(page, true);
   await expect(page.getByText(/ribų aptikti nepavyko/)).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Apkirpti puslapį" }).click();
+  await page.getByRole("button", { name: "Peržiūrėti testas" }).click();
+  await page.getByRole("button", { name: "Taisyti apkirpimą" }).click();
   const topLeft = page.getByRole("button", { name: "Viršutinis kairysis kampas" });
   await topLeft.focus();
   for (let i = 0; i < 10; i += 1) await page.keyboard.press("ArrowRight");
@@ -203,4 +259,9 @@ test("allows manual crop when no document edges are found and preserves it on re
   const saved = await getSavedPage(page);
   expect(saved.crop?.[0].x).toBeCloseTo(0.1, 2);
   expect(saved.originalSize).toBeGreaterThan(0);
+});
+
+test("shows the current build version", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("footer")).toContainText(/v\d+\.\d+\.\d+\+(local|[0-9a-f]{8})/);
 });

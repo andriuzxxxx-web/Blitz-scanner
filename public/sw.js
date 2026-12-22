@@ -1,4 +1,4 @@
-const CACHE_NAME = "blitz-scanner-v4";
+const CACHE_NAME = "blitz-scanner-v5";
 const CACHE_PREFIX = "blitz-scanner-";
 const scope = new URL(self.registration.scope);
 
